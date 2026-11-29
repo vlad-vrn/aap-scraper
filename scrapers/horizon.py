@@ -89,6 +89,12 @@ def first_value(metadata, key):
     return str(values[0])
 
 
+def is_two_stage(identifier):
+    """Two-stage topics ('...-two-stage', '...-Two-Stage-...'): stage 1 = short proposal for
+    everybody, stage 2 = full proposal only for the teams selected at stage 1."""
+    return "two-stage" in identifier.lower()
+
+
 def next_deadline(deadlines):
     """Return the first deadline that is today or later, or the last one if they are all past.
     The deadlines must be sorted 'YYYY-MM-DD' strings (this format sorts like dates)."""
@@ -120,16 +126,24 @@ def result_to_record(result):
     record["status"] = STATUS_LABELS.get(first_value(metadata, "status"), first_value(metadata, "status"))
     record["opening_date"] = to_iso_date(first_value(metadata, "startDate"))
 
-    # Some topics have several deadlines (two-stage topics, EIC cut-off dates):
-    # deadline = the next one that is not past yet (or the last one if all are past),
-    # and all of them are kept in dates_text.
+    # Some topics have several deadlines:
+    #  - two-stage topics: deadline = stage 1 (the last day a new team can apply),
+    #  - cut-off dates (EIC, ERC PoC): deadline = the next one that is not past yet
+    #    (or the last one if all are past).
+    # All of them are kept in dates_text.
     deadlines = []
     for value in metadata.get("deadlineDate", []):
         deadlines.append(to_iso_date(str(value)))
     deadlines.sort()
     if deadlines:
-        record["deadline"] = next_deadline(deadlines)
-        record["dates_text"] = "deadlines: " + join_list(deadlines)
+        if is_two_stage(identifier):
+            # After stage 1, a new team can no longer apply: the stage 1 date is the deadline
+            record["deadline"] = deadlines[0]
+            record["dates_text"] = "two-stage deadlines: " + join_list(deadlines)
+        else:
+            # Several cut-off dates (EIC, ERC Proof of Concept): each one is a new chance to apply
+            record["deadline"] = next_deadline(deadlines)
+            record["dates_text"] = "deadlines: " + join_list(deadlines)
 
     call_title = first_value(metadata, "callTitle")
     call_id = first_value(metadata, "callIdentifier")

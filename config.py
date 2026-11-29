@@ -36,6 +36,10 @@ OCR_MAX_PAGES = 15           # OCR is slow: only the first pages
 
 # Undated calls published longer ago than this are considered stale (appelsprojetsrecherche.fr)
 STALE_AFTER_DAYS = 365
+# appelsprojetsrecherche.fr: ~1/4 of the calls have no date in the CSV export. Look for the exact
+# dates in the description, then on the portal's call page, then on the funder's page
+# (about 1 to 2 extra requests per undated call).
+AGGREGATOR_FIND_MISSING_DATES = True
 
 # ANR: robots.txt says "Disallow: /rss/", but ANR's own website invites people to subscribe to the
 # feed, and the tutor decided on 24/11/2026 to use the RSS feed. Each run logs this exception.

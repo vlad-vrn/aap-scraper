@@ -32,7 +32,8 @@ from urllib.parse import urljoin
 
 import config
 from utils import http_client, html_tools
-from utils.storage import new_record, to_iso_date, set_state, CLOSED
+from utils.dates import find_dates, month_of
+from utils.storage import new_record, to_iso_date, set_state, today_iso, CLOSED, UPCOMING, UNKNOWN
 from scrapers.common import add_page_details, add_pdfs
 
 log = logging.getLogger(__name__)
@@ -46,9 +47,11 @@ DATE_RANGE = re.compile(r"(\d{2}/\d{2}/\d{4})\s*-\s*(\d{2}/\d{2}/\d{4})")
 EXACT_DATE = re.compile(r"\d{2}/\d{2}/\d{4}")
 CALL_ID = re.compile(r"/detail/call/([^/?#]+)")
 
-# Labels of the calendar steps on a call page
+# Labels of the calendar steps on a call page. Most ANR calls do not write "Fermeture" but
+# "Limite de dépôt des pré-propositions : 01/02/2027" then "... des propositions détaillées".
 OPENING_LABELS = ["ouverture"]
-DEADLINE_LABELS = ["fermeture", "clôture", "cloture", "limite"]
+DEADLINE_LABELS = ["fermeture", "clôture", "cloture", "limite", "dépôt", "depot", "soumission",
+                   "candidature", "deadline"]
 
 # Read by main.py for the run statistics
 last_fetched = 0
@@ -230,20 +233,50 @@ def label_contains(label, words):
 def add_calendar_dates(record, soup):
     """Use the calendar of the call page to set the exact opening date and deadline.
     These dates are more precise than the period of the listing page, so they replace it.
-    If there are several deadlines (pre-proposals, then full proposals), we keep the first one."""
+    If there are several deadlines (pre-proposals, then full proposals), we keep the first one:
+    it is the last day a new team can apply (the next steps are only for the selected teams).
+    All the steps stay readable in dates_text.
+    If the page has no usable calendar, the dates are searched in the text of the page."""
     steps = read_calendar(soup)
     opening = ""
     deadline = ""
     for label, iso_date in steps:
-        if label_contains(label, OPENING_LABELS) and not opening:
-            opening = to_iso_date(iso_date)
-        if label_contains(label, DEADLINE_LABELS) and not deadline:
+        if label_contains(label, OPENING_LABELS):
+            if not opening:
+                opening = to_iso_date(iso_date)
+        elif label_contains(label, DEADLINE_LABELS) and not deadline:
             deadline = to_iso_date(iso_date)
+    if steps and not deadline:
+        log.warning("ANR: calendar with exact dates but no known deadline label: %s %s", record["url"], steps)
+    if not deadline:
+        text_opening, deadline = find_dates(record["dates_text"].replace(" | ", "\n"))
+        opening = opening or text_opening
 
     if opening:
         record["opening_date"] = opening
     if deadline:
         record["deadline"] = deadline
+
+
+def approximate_state(record):
+    """Pre-announcements only give months ("Ouverture : Décembre 2026", "Fermeture : Février 2027").
+    They are not exact dates, so opening_date / deadline stay empty, but the state can still
+    be known: 'upcoming' if the opening month is still to come, 'closed' if the closing month is past."""
+    this_month = today_iso()[:7]
+    opening_month = ""
+    closing_month = ""
+    for line in record["dates_text"].split(" | "):
+        if label_contains(line, OPENING_LABELS) and not opening_month:
+            opening_month = month_of(line)
+        elif label_contains(line, DEADLINE_LABELS) and not closing_month:
+            closing_month = month_of(line)
+    if closing_month and closing_month < this_month:
+        return CLOSED
+    if opening_month and opening_month > this_month:
+        return UPCOMING
+    if opening_month or closing_month:
+        return UPCOMING if record["status"] == "pré-annonce" else UNKNOWN
+    return UNKNOWN
 
 
 def add_status(record):
@@ -285,7 +318,9 @@ def scrape(max_items=None, with_pdfs=True):
         if listing_dates:
             record["dates_text"] = listing_dates + " | " + record["dates_text"]
         add_status(record)
-        if set_state(record) == CLOSED:
+        if set_state(record) == UNKNOWN:
+            record["state"] = approximate_state(record)
+        if record["state"] == CLOSED:
             continue
         kept.append(record)
         log.info("ANR: %s", record["title"][:80])

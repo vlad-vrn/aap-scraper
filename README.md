@@ -26,7 +26,7 @@ python main.py                            # tout
 python main.py --no-db                    # CSV seulement, sans base SQLite
 python -m scrapers.anr                    # tester une seule source
 python -m scrapers.region_idf --columns   # voir les colonnes du jeu de données Région
-python -m pytest                          # 25 tests hors ligne (vraies pages enregistrées le 23/11/2026)
+python -m pytest                          # 32 tests hors ligne (vraies pages enregistrées le 23/11/2026)
 ```
 Sorties : `data/output/aap_<date>.csv`, base SQLite `data/calls.db`, PDF et textes extraits dans
 `data/pdfs/<source>/`, logs dans `logs/`.
@@ -53,6 +53,19 @@ Sorties : `data/output/aap_<date>.csv`, base SQLite `data/calls.db`, PDF et text
   n'arrête jamais les autres.
 - User-Agent au format standard des robots `Mozilla/5.0 (compatible; ESILV-PI2-AAP-Scraper/0.2; …)` :
   le pare-feu de Bpifrance refuse les autres formats.
+
+## Dates limites (deadline)
+| Source | Où on lit la date exacte |
+|---|---|
+| Horizon Europe | API (`deadlineDate`). Sujets en deux étapes (`two-stage`) : date de l'étape 1 (dernier jour pour une nouvelle équipe) ; sujets à plusieurs cut-offs (EIC, ERC PoC) : prochaine date |
+| appelsprojetsrecherche.fr | export CSV ; s'il n'y a pas de date (~1/4 des appels) : description, puis page de l'appel sur le portail (« Clôture : 8 déc. 2026 »), puis page du financeur |
+| ANR | calendrier de la page de l'appel (`data-date`) : « Fermeture », « Clôture » ou « Limite de dépôt des pré-propositions » (première étape gardée) |
+| Bpifrance | carte de la page de liste (« 01/10/2026 au 01/12/2026 ») |
+| Région Île-de-France | `date_cloture` ; sinon le texte de l'aide (beaucoup d'aides sont permanentes) |
+
+Une date écrite en texte n'est retenue que sur une ligne avec un mot de date limite (`utils/dates.py`).
+Les pré-annonces ANR n'ont que des mois (« Février 2027 ») : pas de date inventée, mais `state = upcoming`.
+`dates_text` garde toutes les étapes et indique d'où vient la date (« deadline from: portal page »).
 
 ## Base de données (SQLite, `data/calls.db`)
 - `calls` : une ligne par appel, mêmes colonnes que le CSV, unique sur `(source, source_id)` ;

@@ -37,6 +37,7 @@ import logging
 
 import config
 from utils import http_client, html_tools, pdf_tools
+from utils.dates import find_dates
 from utils.storage import new_record, to_iso_date, join_list, today_iso, set_state, CLOSED
 
 log = logging.getLogger(__name__)
@@ -58,6 +59,8 @@ OPENING_COLUMN = "date_ouverture"
 DEADLINE_COLUMN = "date_cloture"
 NEXT_CAMPAIGN_COLUMN = "datedebutfuturcampagne"
 URL_COLUMN = "url_descriptif"
+# Text columns where a deadline may be written when date_cloture is empty
+TEXT_DATE_COLUMNS = ["chapo_txt", "objectif_txt", "modalite_txt", "demarches_txt", "notes_txt"]
 THEME_COLUMN = "theme"
 
 # Exact themes of the research and higher education aids (checked on 23/11/2026)
@@ -210,6 +213,15 @@ def row_to_record(row):
     next_campaign = to_text(row.get(NEXT_CAMPAIGN_COLUMN))
     record["opening_date"] = to_iso_date(opening)
     record["deadline"] = to_iso_date(deadline)
+    deadline_note = ""
+    if not record["deadline"]:
+        # No closing date in the dataset: many aids are permanent, but some write it in the text
+        texts = [html_tools.html_to_text(to_text(row.get(name))) for name in TEXT_DATE_COLUMNS]
+        text_opening, text_deadline = find_dates("\n".join(texts))
+        if text_deadline:
+            record["deadline"] = text_deadline
+            deadline_note = "deadline from: text of the aid"
+        record["opening_date"] = record["opening_date"] or text_opening
     record["status"] = compute_status(record["opening_date"], record["deadline"])
     set_state(record)
     record["call_type"] = ", ".join(themes_of(row))
@@ -221,6 +233,8 @@ def row_to_record(row):
         date_lines.append("clôture: " + record["deadline"])
     if next_campaign:
         date_lines.append("prochaine campagne: " + to_iso_date(next_campaign))
+    if deadline_note:
+        date_lines.append(deadline_note + " (" + record["deadline"] + ")")
     record["dates_text"] = join_list(date_lines)
 
     record["page_text"] = row_to_full_text(row)
