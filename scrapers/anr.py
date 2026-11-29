@@ -1,38 +1,115 @@
 """
 Scraper for the ANR (Agence nationale de la recherche).
 
-Listing page: https://anr.fr/fr/appels/ ("Appels en cours et à venir", all calls on one page).
-On this page, each call is a block with:
+Main route: the official RSS feed of the calls, https://anr.fr/rss/?aap
+(about 20 calls: open calls and pre-announcements). For each call of the feed we open its
+page (https://anr.fr/fr/detail/call/<id>), which contains the full text, the PDFs
+(call text, annexes) and a calendar: one <div class="task"> per step ("Ouverture :",
+"Fermeture :"...), whose attribute data-date gives the exact date in ISO format,
+e.g. data-date="2027-01-28T11:00:00+01:00".
+
+robots.txt of anr.fr says "Disallow: /rss/", while ANR's own website invites people to
+subscribe to the feed. The tutor decided on 24/11/2026 to use the RSS feed
+(config.ANR_RSS_APPROVED): the request is made with a robots_override, written in the log.
+The call pages and the PDFs under /fileadmin/ are allowed by robots.txt.
+
+Fallback (if ANR_RSS_APPROVED is False): the listing page https://anr.fr/fr/appels/
+("Appels en cours et à venir", all calls on one page). On this page, each call is a block with:
   - a type line ("Appel à projets spécifique", "France 2030"),
   - a period line ("16/11/2026 - 25/05/2027" or "Novembre 2026 - Juin 2027"),
   - a <h2> title with a link to the call page (URL containing "/call/"),
   - a short summary, and sometimes the label "Pré-annonce".
-The call page contains the full text, the PDFs (call text, annexes) and a calendar:
-one <div class="task"> per step ("Ouverture :", "Fermeture :"...), whose attribute
-data-date gives the exact date in ISO format, e.g. data-date="2027-01-28T11:00:00+01:00".
+
+Closed calls (deadline passed) are not kept, and their PDFs are not downloaded.
 
 Run alone for a quick test:  python -m scrapers.anr
 """
 import re
 import logging
+import xml.etree.ElementTree as ET
+from email.utils import parsedate_to_datetime
 from urllib.parse import urljoin
 
+import config
 from utils import http_client, html_tools
-from utils.storage import new_record, to_iso_date
-from scrapers.common import add_page_details
+from utils.storage import new_record, to_iso_date, set_state, CLOSED
+from scrapers.common import add_page_details, add_pdfs
 
 log = logging.getLogger(__name__)
 
 SOURCE = "anr"
+RSS_URL = "https://anr.fr/rss/?aap"
+RSS_REASON = "ANR RSS feed approved by the tutor on 24/11/2026"
 LIST_URL = "https://anr.fr/fr/appels/"
 
 DATE_RANGE = re.compile(r"(\d{2}/\d{2}/\d{4})\s*-\s*(\d{2}/\d{2}/\d{4})")
 EXACT_DATE = re.compile(r"\d{2}/\d{2}/\d{4}")
+CALL_ID = re.compile(r"/detail/call/([^/?#]+)")
 
 # Labels of the calendar steps on a call page
 OPENING_LABELS = ["ouverture"]
 DEADLINE_LABELS = ["fermeture", "clôture", "cloture", "limite"]
 
+# Read by main.py for the run statistics
+last_fetched = 0
+last_error = ""
+
+
+# ---------- RSS feed ----------
+
+def parse_rss(xml_text):
+    """Read the RSS feed: one dict per call (title, link, id, published, description)."""
+    root = ET.fromstring(xml_text)
+    items = []
+    for item in root.iter("item"):
+        link = (item.findtext("link") or "").strip()
+        published = (item.findtext("pubDate") or "").strip()
+        match = CALL_ID.search(link)
+        items.append({
+            "title": html_tools.html_to_text(item.findtext("title") or ""),
+            "link": link,
+            "id": match.group(1) if match else link,
+            "published": rss_date(published),
+            "description": html_tools.html_to_text(item.findtext("description") or ""),
+        })
+    return items
+
+
+def rss_date(text):
+    """The feed gives ISO dates ('2026-11-23T11:19:39.000Z'), some feeds give RFC 822 dates."""
+    if not text:
+        return ""
+    iso_date = to_iso_date(text.replace("Z", "+00:00"))
+    if iso_date:
+        return iso_date
+    try:
+        return parsedate_to_datetime(text).date().isoformat()
+    except (TypeError, ValueError):
+        return ""
+
+
+def item_to_record(item):
+    """Turn one item of the RSS feed into a row with the common format."""
+    record = new_record(SOURCE)
+    record["funder"] = "ANR"
+    record["title"] = item["title"]
+    record["url"] = item["link"]
+    record["source_id"] = item["id"]
+    record["summary"] = item["description"]
+    return record
+
+
+def records_from_rss():
+    """Download the RSS feed and return the rows (without the details of the call pages)."""
+    response = http_client.get(RSS_URL, robots_override=RSS_REASON)
+    if response is None:
+        return []
+    items = parse_rss(response.content.decode("utf-8", errors="replace"))
+    log.info("ANR: %d calls in the RSS feed", len(items))
+    return [item_to_record(item) for item in items]
+
+
+# ---------- listing page (fallback) ----------
 
 def find_card_block(h2):
     """Climb up from a call title to the HTML block holding this call only (type, dates, summary).
@@ -111,6 +188,18 @@ def card_to_record(card):
     return record
 
 
+def records_from_listing():
+    """Download the listing page and return the rows (without the details of the call pages)."""
+    response = http_client.get(LIST_URL)
+    if response is None:
+        return []
+    cards = get_call_cards(html_tools.parse_html(response.text))
+    log.info("ANR: %d calls found on the listing page", len(cards))
+    return [card_to_record(card) for card in cards]
+
+
+# ---------- call page ----------
+
 def read_calendar(soup):
     """Read the calendar of a call page: a list of (label, iso_date) for each step,
     e.g. ('Fermeture :', '2027-01-28T11:00:00+01:00').
@@ -157,30 +246,57 @@ def add_calendar_dates(record, soup):
         record["deadline"] = deadline
 
 
+def add_status(record):
+    """Status as shown by ANR: 'pré-annonce' when the page says so, otherwise 'ouvert'."""
+    if record["status"]:
+        return
+    text = (record["title"] + " " + record["page_text"][:3000]).lower()
+    if "pré-annonce" in text or "pre-annonce" in text:
+        record["status"] = "pré-annonce"
+    else:
+        record["status"] = "ouvert"
+
+
 def scrape(max_items=None, with_pdfs=True):
-    """Collect the ANR calls: read the listing page, then open each call page (and its PDFs)."""
-    response = http_client.get(LIST_URL)
-    if response is None:
-        return []
+    """Collect the ANR calls: RSS feed (or listing page), then each call page and its PDFs."""
+    global last_fetched, last_error
+    last_fetched, last_error = 0, ""
 
-    cards = get_call_cards(html_tools.parse_html(response.text))
-    log.info("ANR: %d calls found on the listing page", len(cards))
+    if config.ANR_RSS_APPROVED:
+        records = records_from_rss()
+    else:
+        records = records_from_listing()
+    last_fetched = len(records)
     if max_items:
-        cards = cards[:max_items]
+        records = records[:max_items]
 
-    records = []
-    for card in cards:
-        record = card_to_record(card)
+    kept = []
+    for record in records:
         listing_dates = record["dates_text"]
-        soup = add_page_details(record, SOURCE, with_pdfs)
+        try:
+            soup = add_page_details(record, SOURCE, with_pdfs=False)
+        except http_client.Blocked as error:
+            last_error = "Blocked: " + str(error)
+            log.error("ANR refused us (%s): stopping this source", error)
+            break
         if soup is not None:
             add_calendar_dates(record, soup)
         # Keep the period of the listing in front of the detailed date lines
         if listing_dates:
             record["dates_text"] = listing_dates + " | " + record["dates_text"]
-        records.append(record)
+        add_status(record)
+        if set_state(record) == CLOSED:
+            continue
+        kept.append(record)
         log.info("ANR: %s", record["title"][:80])
-    return records
+        if with_pdfs:
+            try:
+                add_pdfs(record, SOURCE)
+            except http_client.Blocked as error:
+                last_error = "Blocked: " + str(error)
+                log.error("ANR refused us (%s): stopping this source", error)
+                break
+    return kept
 
 
 if __name__ == "__main__":

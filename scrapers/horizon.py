@@ -27,7 +27,7 @@ import json
 import logging
 
 from utils import http_client, html_tools
-from utils.storage import new_record, to_iso_date, join_list, today_iso
+from utils.storage import new_record, to_iso_date, join_list, today_iso, set_state
 
 log = logging.getLogger(__name__)
 
@@ -42,6 +42,10 @@ STATUS_LABELS = {STATUS_FORTHCOMING: "forthcoming", STATUS_OPEN: "open", "310945
 
 PAGE_SIZE = 50
 MAX_PAGES = 40  # safety limit: 40 x 50 = 2000 topics max
+
+# Read by main.py for the run statistics
+last_fetched = 0
+last_error = ""
 
 
 def build_query():
@@ -134,12 +138,15 @@ def result_to_record(result):
 
     record["page_text"] = html_tools.html_to_text(first_value(metadata, "descriptionByte"))
     record["url"] = TOPIC_PAGE_URL + identifier
+    set_state(record)
     return record
 
 
 def scrape(max_items=None, with_pdfs=True):
     """Collect the open and forthcoming Horizon Europe topics, page by page.
     (with_pdfs is accepted for consistency with the other scrapers but not used here.)"""
+    global last_fetched, last_error
+    last_fetched, last_error = 0, ""
     records = []
     seen_ids = []
     outdated = 0
@@ -155,6 +162,7 @@ def scrape(max_items=None, with_pdfs=True):
             if not record["source_id"] or record["source_id"] in seen_ids:
                 continue
             seen_ids.append(record["source_id"])
+            last_fetched += 1
             if is_outdated(record):
                 outdated += 1
                 continue
