@@ -24,6 +24,7 @@ COLUMNS = [
     "funder",
     "call_type",       # e.g. "France 2030", "RIA", "Appel à projets spécifique"
     "status",          # as written by the source: open, forthcoming, pré-annonce...
+    "state",           # computed from the dates, same words for every source: open, upcoming, unknown
     "opening_date",    # YYYY-MM-DD when we could read it, empty otherwise
     "deadline",        # YYYY-MM-DD when we could read it, empty otherwise
     "dates_text",      # raw lines about dates, kept as-is for the NLP step
@@ -31,7 +32,7 @@ COLUMNS = [
     "page_text",       # main text of the web page (or the description given by the API)
     "pdf_urls",        # PDF links found on the page, separated by " | "
     "pdf_text_files",  # local .txt files containing the text extracted from the PDFs
-    "pdf_methods",     # how each PDF was read: text_layer or ocr
+    "pdf_methods",     # how each PDF was read: text_layer, ocr, or needs_ocr (scanned, no OCR installed)
     "url",             # page of the call (to check by hand)
     "collected_at",    # when we collected it
 ]
@@ -94,6 +95,32 @@ def today_iso():
     return datetime.now(PARIS).date().isoformat()
 
 
+# The values of the "state" column
+OPEN = "open"
+UPCOMING = "upcoming"
+CLOSED = "closed"
+UNKNOWN = "unknown"
+
+
+def compute_state(opening_date, deadline):
+    """Compute the state of a call from its 'YYYY-MM-DD' dates (strings compare like dates).
+    A call whose deadline is today is still open. Closed calls are not kept by the scrapers."""
+    today = today_iso()
+    if deadline and deadline < today:
+        return CLOSED
+    if opening_date and opening_date > today:
+        return UPCOMING
+    if opening_date or deadline:
+        return OPEN
+    return UNKNOWN
+
+
+def set_state(record):
+    """Fill the "state" column of a row from its dates, and return the state."""
+    record["state"] = compute_state(record["opening_date"], record["deadline"])
+    return record["state"]
+
+
 def save_to_csv(records, path):
     """Write all the rows into one CSV file (utf-8-sig so that Excel shows accents correctly)."""
     folder = os.path.dirname(path)
@@ -113,5 +140,6 @@ def save_to_csv(records, path):
 
 def save_to_postgres(records):
     """Placeholder for later: insert the rows into PostgreSQL (one table with the same COLUMNS).
-    Suggested key to avoid duplicates between weekly runs: (source, source_id)."""
+    Suggested key to avoid duplicates between weekly runs: (source, source_id).
+    The SQLite version (utils/database.py) already does this upsert and can serve as a model."""
     log.warning("save_to_postgres is not implemented yet, nothing saved in the database")

@@ -18,27 +18,38 @@ All the dates are given in UTC (e.g. "2026-08-31T22:00:00+00:00" = 1 September, 
 in Paris): to_iso_date() converts them to Paris time.
 
 Warning: this dataset contains ALL the aids of the Region (sport, culture, companies...),
-not only research, and also the closed ones (status "clos"). Filtering by relevance is the
-job of the matching step, not of the scraper.
+not only research, and also the closed ones (status "clos"). Only ~31 of ~357 aids concern
+research or higher education, so we keep the aids whose theme is EXACTLY one of RESEARCH_THEMES
+(config.IDF_RESEARCH_ONLY). A word search for "recherche" would be wrong: it also matches
+"Éducation & recherche : Lycée" (high-school aids). Closed aids are not kept.
+
+robots.txt: data.iledefrance.fr says "Disallow: /api/" for all robots, and the region website
+forbids every URL containing "recherche". The open data API is the only usable route, so this
+source is OFF until the tutor approves it (set AAP_IDF_API_APPROVED=1, see config.py). Then the
+requests are made with a robots_override, written in the log. The data.gouv.fr copy of the
+dataset is not a way around it: its download links point to the same /api/ address, and
+data.gouv.fr's own robots.txt forbids its /api/1/datasets/r/ redirect links.
 
 Run alone for a quick test:  python -m scrapers.region_idf
 """
 import sys
 import logging
 
+import config
 from utils import http_client, html_tools, pdf_tools
-from utils.storage import new_record, to_iso_date, join_list, today_iso
+from utils.dates import find_dates
+from utils.storage import new_record, to_iso_date, join_list, today_iso, set_state, CLOSED
 
 log = logging.getLogger(__name__)
 
 SOURCE = "region_idf"
 
-# Official open data API (Opendatasoft), and the same file through data.gouv.fr as a backup
+# Official open data API (Opendatasoft)
 DATA_URL = "https://data.iledefrance.fr/api/explore/v2.1/catalog/datasets/aides-appels-a-projets/exports/json"
-BACKUP_DATA_URL = "https://www.data.gouv.fr/api/1/datasets/r/6833b7a1-9a0d-4639-a243-711d3edd7f14"
 DOCUMENTS_URL = ("https://data.iledefrance.fr/api/explore/v2.1/catalog/datasets/"
                  "documents-publics-des-aides-regionales/exports/json")
 WEBSITE_URL = "https://www.iledefrance.fr/aides-et-appels-a-projets"
+ROBOTS_REASON = "open data API use approved by the tutor (AAP_IDF_API_APPROVED=1)"
 
 # Columns of the dataset
 ID_COLUMN = "reference_administrative"
@@ -48,16 +59,30 @@ OPENING_COLUMN = "date_ouverture"
 DEADLINE_COLUMN = "date_cloture"
 NEXT_CAMPAIGN_COLUMN = "datedebutfuturcampagne"
 URL_COLUMN = "url_descriptif"
+# Text columns where a deadline may be written when date_cloture is empty
+TEXT_DATE_COLUMNS = ["chapo_txt", "objectif_txt", "modalite_txt", "demarches_txt", "notes_txt"]
+THEME_COLUMN = "theme"
+
+# Exact themes of the research and higher education aids (checked on 23/11/2026)
+RESEARCH_THEMES = [
+    "Éducation & recherche : Recherche",
+    "Éducation & recherche : Enseignement supérieur",
+    "Enseignement supérieur",
+]
 
 # Technical columns (identifiers, codes, duplicates) left out of page_text
 TECHNICAL_COLUMNS = ["id_aide", "id_theme", "id_publics", "porteur_siren", "competences",
                      "recup_id_thm", "presence_ref", "qui", "libelle", "date"]
 
+# Read by main.py for the run statistics
+last_fetched = 0
+last_error = ""
+
 
 def download_json(urls):
     """Download a dataset as a list of dicts, trying each URL in turn ([] if they all fail)."""
     for url in urls:
-        response = http_client.get(url, check_robots=False)  # official open data, made to be downloaded
+        response = http_client.get(url, robots_override=ROBOTS_REASON)
         if response is None:
             continue
         try:
@@ -71,8 +96,28 @@ def download_json(urls):
 
 
 def download_rows():
-    """Download the dataset of the aids (one dict per aid). Tries the backup URL if needed."""
-    return download_json([DATA_URL, BACKUP_DATA_URL])
+    """Download the dataset of the aids (one dict per aid)."""
+    return download_json([DATA_URL])
+
+
+def themes_of(row):
+    """The themes of an aid as a list. The JSON export gives a list, the CSV export 'a, b'."""
+    value = row.get(THEME_COLUMN)
+    if isinstance(value, list):
+        return [str(theme).strip() for theme in value if str(theme).strip()]
+    themes = []
+    for theme in to_text(value).split(","):
+        if theme.strip():
+            themes.append(theme.strip())
+    return themes
+
+
+def is_research(row):
+    """True if one of the themes of the aid is exactly a research / higher education theme."""
+    for theme in themes_of(row):
+        if theme in RESEARCH_THEMES:
+            return True
+    return False
 
 
 def download_pdf_links():
@@ -168,7 +213,18 @@ def row_to_record(row):
     next_campaign = to_text(row.get(NEXT_CAMPAIGN_COLUMN))
     record["opening_date"] = to_iso_date(opening)
     record["deadline"] = to_iso_date(deadline)
+    deadline_note = ""
+    if not record["deadline"]:
+        # No closing date in the dataset: many aids are permanent, but some write it in the text
+        texts = [html_tools.html_to_text(to_text(row.get(name))) for name in TEXT_DATE_COLUMNS]
+        text_opening, text_deadline = find_dates("\n".join(texts))
+        if text_deadline:
+            record["deadline"] = text_deadline
+            deadline_note = "deadline from: text of the aid"
+        record["opening_date"] = record["opening_date"] or text_opening
     record["status"] = compute_status(record["opening_date"], record["deadline"])
+    set_state(record)
+    record["call_type"] = ", ".join(themes_of(row))
 
     date_lines = []
     if opening:
@@ -177,6 +233,8 @@ def row_to_record(row):
         date_lines.append("clôture: " + record["deadline"])
     if next_campaign:
         date_lines.append("prochaine campagne: " + to_iso_date(next_campaign))
+    if deadline_note:
+        date_lines.append(deadline_note + " (" + record["deadline"] + ")")
     record["dates_text"] = join_list(date_lines)
 
     record["page_text"] = row_to_full_text(row)
@@ -184,31 +242,57 @@ def row_to_record(row):
     return record
 
 
-def scrape(max_items=None, with_pdfs=True):
-    """Collect the aids and calls of the Région Île-de-France from the open data files."""
-    rows = download_rows()
-    log.info("Région IDF: %d aids in the dataset", len(rows))
-    if max_items:
-        rows = rows[:max_items]
-
-    pdf_links = download_pdf_links()
-    log.info("Région IDF: PDF documents found for %d aids", len(pdf_links))
-
+def select_records(rows):
+    """Keep the research aids (if IDF_RESEARCH_ONLY) that are not closed, as rows of the common format."""
     records = []
     for row in rows:
+        if config.IDF_RESEARCH_ONLY and not is_research(row):
+            continue
         record = row_to_record(row)
+        if record["state"] == CLOSED:
+            continue
+        records.append(record)
+    return records
+
+
+def scrape(max_items=None, with_pdfs=True):
+    """Collect the aids and calls of the Région Île-de-France from the open data files."""
+    global last_fetched, last_error
+    last_fetched, last_error = 0, ""
+    if not config.IDF_API_APPROVED:
+        last_error = "skipped: robots.txt of data.iledefrance.fr forbids /api/, waiting for tutor approval"
+        log.warning("Région IDF %s (set AAP_IDF_API_APPROVED=1 once approved)", last_error)
+        return []
+
+    rows = download_rows()
+    last_fetched = len(rows)
+    records = select_records(rows)
+    log.info("Région IDF: %d aids in the dataset, %d kept (research, not closed)", len(rows), len(records))
+    if max_items:
+        records = records[:max_items]
+    if not records:
+        return []
+
+    pdf_links = {}
+    if with_pdfs:
+        pdf_links = download_pdf_links()
+        log.info("Région IDF: PDF documents found for %d aids", len(pdf_links))
+
+    for record in records:
         pdf_urls = pdf_links.get(record["source_id"], [])
         record["pdf_urls"] = join_list(pdf_urls)
         if with_pdfs and pdf_urls:
             txt_files, methods = pdf_tools.process_pdfs(pdf_urls, SOURCE)
             record["pdf_text_files"] = join_list(txt_files)
             record["pdf_methods"] = join_list(methods)
-        records.append(record)
     return records
 
 
 def print_columns():
     """Print the column names of the dataset with the first value, to update the *_COLUMN names above."""
+    if not config.IDF_API_APPROVED:
+        print("Région IDF is switched off (robots.txt forbids /api/): set AAP_IDF_API_APPROVED=1 once approved")
+        return
     rows = download_rows()
     if not rows:
         print("Could not download the dataset")
