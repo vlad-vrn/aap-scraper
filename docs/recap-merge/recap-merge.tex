@@ -1,0 +1,182 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage[french]{babel}
+\usepackage{lmodern}
+\usepackage[margin=2.2cm]{geometry}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{longtable}
+\usepackage{enumitem}
+\usepackage[hidelinks]{hyperref}
+
+\hypersetup{
+  pdftitle={Récapitulatif du merge : backup-pre-merge vers integration},
+  pdfsubject={Projet aap-scraper},
+  pdfauthor={},
+  pdfcreator={LaTeX},
+  pdfkeywords={}
+}
+
+\setlist{itemsep=2pt,topsep=4pt}
+\sloppy
+\setlength{\emergencystretch}{3em}
+\newcommand{\fichier}[1]{\texttt{#1}}
+
+\title{Récapitulatif du merge\\\large \texttt{backup-pre-merge} $\rightarrow$ \texttt{integration}}
+\date{1\textsuperscript{er} décembre 2026}
+
+\begin{document}
+\maketitle
+
+\section{Vue d'ensemble}
+
+La branche \texttt{integration} part de \texttt{main} (commit \texttt{d22ead7}, marqué par le tag
+\texttt{backup-pre-merge}) et contient deux merges \texttt{-{}-no-ff} :
+
+\begin{center}
+\begin{tabularx}{\linewidth}{llX}
+\toprule
+Merge & Branche source & Commits apportés \\
+\midrule
+\texttt{501a22f} & \texttt{origin/sharan/scraper-improvements} & \texttt{778a875}, \texttt{d1b6e66} (29/11/2026) \\
+\texttt{e3cd9ac} & \texttt{origin/matching-nlp} & \texttt{cb4ad7e} (30/11/2026) \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+Au total, 45 fichiers sont modifiés (15\,943 lignes ajoutées, 207 supprimées). Hors fixtures de
+test (pages réelles enregistrées), cela représente 33 fichiers (3\,049 ajouts, 207 suppressions).
+Les deux merges se sont faits sans conflit : la branche \texttt{matching-nlp} ne touche à
+aucun fichier existant, elle ajoute seulement \fichier{matching/} et \fichier{docs/matching.md}.
+
+\section{Branche \texttt{sharan/scraper-improvements}}
+
+\subsection*{HTTP poli et robots.txt (commit \texttt{778a875})}
+\begin{itemize}
+  \item \fichier{utils/robots.py} (nouveau) : lecteur de \texttt{robots.txt} conforme à la
+        RFC~9309. Le module standard \texttt{urllib.robotparser} s'arrête aux lignes vides et
+        manque la plupart des règles d'\texttt{anr.fr}, dont \texttt{/rss/}.
+  \item \fichier{utils/http\_client.py} : vérification de \texttt{robots.txt} avant chaque requête,
+        \texttt{robots\_override} explicite avec une raison journalisée, délai par site, arrêt sur
+        403/429, nouvelles tentatives seulement sur erreur réseau et 5xx, compteur de requêtes.
+  \item \fichier{config.py} : User-Agent au format robot standard (Bpifrance refuse les autres),
+        e-mail de contact lu dans \texttt{AAP\_CONTACT\_EMAIL}, limites PDF, interrupteurs par source.
+\end{itemize}
+
+\subsection*{Sources}
+\begin{itemize}
+  \item \textbf{ANR} (\fichier{scrapers/anr.py}) : flux RSS officiel (décision du tuteur du
+        24/11/2026), la page de liste reste en solution de repli ; les appels clos sont écartés
+        avant le téléchargement de leurs PDF.
+  \item \textbf{Bpifrance} (\fichier{scrapers/bpifrance.py}) : pages de liste uniquement (les cartes
+        donnent titre, dates et résumé), 5\,s entre deux pages, arrêt au premier 403 ; pages
+        d'appel optionnelles.
+  \item \textbf{Région IDF} (\fichier{scrapers/region\_idf.py}) : désactivée tant que le tuteur n'a
+        pas validé l'usage de \texttt{/api/} (\texttt{robots.txt}) ; thèmes de recherche exacts
+        seulement, aides closes écartées ; la copie de secours data.gouv.fr est retirée.
+  \item \textbf{Agrégateur} (\fichier{scrapers/aggregator.py}, nouveau) : export CSV officiel
+        d'\texttt{appelsprojetsrecherche.fr}.
+  \item Nouvelle colonne \texttt{state} (\texttt{open} / \texttt{upcoming} / \texttt{unknown})
+        calculée à partir des dates (\fichier{scrapers/common.py}).
+\end{itemize}
+
+\subsection*{PDF et stockage SQLite}
+\begin{itemize}
+  \item \fichier{utils/pdf\_tools.py} : téléchargement en flux limité à 25\,Mo, 80 pages ou
+        200\,000 caractères, texte principal de l'appel en premier ; les PDF scannés sans OCR sont
+        marqués \texttt{needs\_ocr}.
+  \item \fichier{utils/database.py} (nouveau) : tables SQLite \texttt{calls} (upsert sur
+        \texttt{source} + \texttt{source\_id}, \texttt{content\_hash}), \texttt{runs} et
+        \texttt{run\_stats}. \fichier{main.py} affiche des statistiques par source ;
+        \fichier{utils/storage.py} est adapté.
+\end{itemize}
+
+\subsection*{Dates limites (commit \texttt{d1b6e66})}
+\begin{itemize}
+  \item \fichier{utils/dates.py} (nouveau) : lecture des dates écrites en toutes lettres, en
+        français et en anglais (« 8 déc. 2026 », « 1er octobre 2025 », « du 7 janvier au 22 mars
+        2026 »), uniquement sur les lignes contenant un mot de date limite.
+  \item Agrégateur : environ un quart des appels n'ont pas de date dans l'export CSV. La date est
+        cherchée dans la description, puis sur la page du portail, puis chez le financeur.
+        Exécution réelle du 29/11/2026 : 34 dates trouvées sur 34, dont 26 appels en fait clos et
+        désormais écartés.
+  \item ANR : plus de libellés de date limite, repli sur le texte en l'absence de calendrier ; les
+        pré-annonces datées au mois seulement passent en \texttt{upcoming} (aucune date inventée).
+  \item Horizon : date de l'étape~1 pour les appels en deux étapes, prochain cut-off sinon.
+        Région IDF : date cherchée dans les champs texte si \texttt{date\_cloture} est vide.
+  \item Le champ \texttt{dates\_text} indique d'où vient une date trouvée ailleurs.
+\end{itemize}
+
+\subsection*{Tests}
+Nouveau dossier \fichier{tests/} (\fichier{conftest.py}, \fichier{test\_sources.py},
+\fichier{test\_polite\_http.py}, \fichier{test\_database\_and\_pdfs.py}) avec des pages réelles
+enregistrées dans \fichier{tests/fixtures/}, plus \fichier{pytest.ini} (\texttt{testpaths = tests})
+et \texttt{pytest>=8} dans \fichier{requirements.txt}. Les tests sont hors ligne : 25 dans le premier
+commit, 7 de plus dans le second, soit 32. Résultat sur \texttt{integration} : 30 réussis,
+2 ignorés (« real ANR PDF not available »). \fichier{README.md} et \fichier{.gitignore}
+(\texttt{.pytest\_cache/}) sont aussi mis à jour.
+
+\section{Branche \texttt{matching-nlp} (commit \texttt{cb4ad7e})}
+
+Le module \fichier{matching/} relie les appels collectés aux chercheurs du DVRC. Il lit le dernier
+CSV de \fichier{data/output/} et écrit ses résultats dans \fichier{data/matching/}. Sa
+documentation est dans \fichier{docs/matching.md}.
+
+\begin{longtable}{@{}p{3.3cm}p{\dimexpr\linewidth-3.3cm-2\tabcolsep\relax}@{}}
+\toprule
+Fichier & Rôle \\
+\midrule
+\endhead
+\fichier{researchers.py} & Profils chercheurs : liste des chercheurs ayant un profil DVRC (page
+  Corps professoral de l'ESILV), puis leurs publications HAL depuis 2015 ; priorité aux
+  publications affiliées au Pôle Léonard de Vinci en cas d'homonyme. Sortie :
+  \fichier{researchers.json}. \\
+\fichier{calls.py} & Appels ouverts ; texte = titre + résumé + texte de la page + texte des PDF. \\
+\fichier{embeddings.py} & Embeddings avec \texttt{paraphrase-multilingual-MiniLM-L12-v2}
+  (384 dimensions). Chercheur = moyenne de ses publications ; appel = moyenne de morceaux de
+  100 mots (20 au plus). Stockage SQLite \fichier{embeddings.db} (tables \texttt{embeddings} et
+  \texttt{embedding\_runs}), recalcul seulement si le texte change ou après 180 jours. \\
+\fichier{ranking.py} & Similarité cosinus, seuil 0,40 par défaut ; fichiers
+  \fichier{top\_par\_appel.csv}, \fichier{top\_par\_chercheur.csv},
+  \fichier{top\_par\_categorie.csv}. \\
+\fichier{projection.py} & ACP en 2D des chercheurs (et des appels) : \fichier{acp\_chercheurs.png}
+  et \fichier{acp\_axes.txt}. \\
+\fichier{run.py} & Point d'entrée (\texttt{python -m matching.run}) : options \texttt{-{}-top},
+  \texttt{-{}-threshold}, \texttt{-{}-category}, \texttt{-{}-cleanup}, \texttt{-{}-stats},
+  \texttt{-{}-researcher}, \texttt{-{}-call}, \texttt{-{}-researchers-from}, etc. \\
+\fichier{settings.py} & Paramètres (modèle, chemins, seuils, User-Agent). \\
+\fichier{requirements.txt} & \texttt{numpy}, \texttt{scikit-learn}, \texttt{matplotlib},
+  \texttt{sentence-transformers}. \\
+\bottomrule
+\end{longtable}
+
+\section{Points en suspens}
+
+\begin{enumerate}
+  \item \textbf{Dépendances de \fichier{matching/} non déclarées à la racine.} \texttt{numpy>=1.24},
+        \texttt{scikit-learn>=1.3}, \texttt{matplotlib>=3.7} et \texttt{sentence-transformers>=2.3}
+        n'apparaissent que dans \fichier{matching/requirements.txt}. Elles sont absentes du
+        \fichier{requirements.txt} racine (où \texttt{transformers} et \texttt{torch} ne sont qu'en
+        commentaire) et de \fichier{pyproject.toml}.
+  \item \textbf{\fichier{pyproject.toml} vide.} \texttt{dependencies = []} : même les dépendances
+        du scraper (\texttt{requests}, \texttt{beautifulsoup4}, \texttt{trafilatura},
+        \texttt{pdfplumber}, etc.) n'y sont pas, donc \fichier{uv.lock} ne les reflète pas.
+        L'installation passe aujourd'hui par \texttt{uv pip install -r}.
+  \item \textbf{\fichier{matching/} non testé.} Aucun test n'accompagne le module, et
+        \fichier{pytest.ini} limite la collecte à \fichier{tests/}. Seule une vérification
+        manuelle a été faite : les sept modules \texttt{matching.*} s'importent sans erreur.
+  \item \textbf{Client HTTP du matching.} \fichier{matching/researchers.py} appelle
+        \texttt{requests} directement avec son propre User-Agent (\fichier{matching/settings.py})
+        plutôt que celui de \fichier{config.py}. Il réutilise la vérification \texttt{robots.txt}
+        et le délai de \fichier{utils/http\_client.py}, sauf pour l'API HAL
+        (\texttt{check\_robots=False}).
+  \item \textbf{Limites signalées dans \fichier{docs/matching.md}.} Depuis fin novembre 2026, la
+        page Corps professoral de l'ESILV ne contient plus la liste dans son HTML :
+        \texttt{-{}-refresh-researchers} ne trouve aucun chercheur, et il faut passer par
+        \texttt{-{}-researchers-from}. De plus, le seuil de 0,40 reste à calibrer et l'éligibilité
+        n'est pas encore vérifiée.
+\end{enumerate}
+
+\end{document}
