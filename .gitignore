@@ -11,3 +11,9 @@ docs/*.log
 docs/*.out
 docs/*.toc
 .pytest_cache/
+# LaTeX build files
+docs/**/*.aux
+docs/**/*.log
+docs/**/*.fls
+docs/**/*.out
+docs/**/*.fdb_latexmk
