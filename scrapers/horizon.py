@@ -27,7 +27,7 @@ import json
 import logging
 
 from utils import http_client, html_tools
-from utils.storage import new_record, to_iso_date, join_list, today_iso
+from utils.storage import new_record, to_iso_date, join_list, today_iso, set_state
 
 log = logging.getLogger(__name__)
 
@@ -42,6 +42,10 @@ STATUS_LABELS = {STATUS_FORTHCOMING: "forthcoming", STATUS_OPEN: "open", "310945
 
 PAGE_SIZE = 50
 MAX_PAGES = 40  # safety limit: 40 x 50 = 2000 topics max
+
+# Read by main.py for the run statistics
+last_fetched = 0
+last_error = ""
 
 
 def build_query():
@@ -85,6 +89,12 @@ def first_value(metadata, key):
     return str(values[0])
 
 
+def is_two_stage(identifier):
+    """Two-stage topics ('...-two-stage', '...-Two-Stage-...'): stage 1 = short proposal for
+    everybody, stage 2 = full proposal only for the teams selected at stage 1."""
+    return "two-stage" in identifier.lower()
+
+
 def next_deadline(deadlines):
     """Return the first deadline that is today or later, or the last one if they are all past.
     The deadlines must be sorted 'YYYY-MM-DD' strings (this format sorts like dates)."""
@@ -116,16 +126,24 @@ def result_to_record(result):
     record["status"] = STATUS_LABELS.get(first_value(metadata, "status"), first_value(metadata, "status"))
     record["opening_date"] = to_iso_date(first_value(metadata, "startDate"))
 
-    # Some topics have several deadlines (two-stage topics, EIC cut-off dates):
-    # deadline = the next one that is not past yet (or the last one if all are past),
-    # and all of them are kept in dates_text.
+    # Some topics have several deadlines:
+    #  - two-stage topics: deadline = stage 1 (the last day a new team can apply),
+    #  - cut-off dates (EIC, ERC PoC): deadline = the next one that is not past yet
+    #    (or the last one if all are past).
+    # All of them are kept in dates_text.
     deadlines = []
     for value in metadata.get("deadlineDate", []):
         deadlines.append(to_iso_date(str(value)))
     deadlines.sort()
     if deadlines:
-        record["deadline"] = next_deadline(deadlines)
-        record["dates_text"] = "deadlines: " + join_list(deadlines)
+        if is_two_stage(identifier):
+            # After stage 1, a new team can no longer apply: the stage 1 date is the deadline
+            record["deadline"] = deadlines[0]
+            record["dates_text"] = "two-stage deadlines: " + join_list(deadlines)
+        else:
+            # Several cut-off dates (EIC, ERC Proof of Concept): each one is a new chance to apply
+            record["deadline"] = next_deadline(deadlines)
+            record["dates_text"] = "deadlines: " + join_list(deadlines)
 
     call_title = first_value(metadata, "callTitle")
     call_id = first_value(metadata, "callIdentifier")
@@ -134,12 +152,15 @@ def result_to_record(result):
 
     record["page_text"] = html_tools.html_to_text(first_value(metadata, "descriptionByte"))
     record["url"] = TOPIC_PAGE_URL + identifier
+    set_state(record)
     return record
 
 
 def scrape(max_items=None, with_pdfs=True):
     """Collect the open and forthcoming Horizon Europe topics, page by page.
     (with_pdfs is accepted for consistency with the other scrapers but not used here.)"""
+    global last_fetched, last_error
+    last_fetched, last_error = 0, ""
     records = []
     seen_ids = []
     outdated = 0
@@ -155,6 +176,7 @@ def scrape(max_items=None, with_pdfs=True):
             if not record["source_id"] or record["source_id"] in seen_ids:
                 continue
             seen_ids.append(record["source_id"])
+            last_fetched += 1
             if is_outdated(record):
                 outdated += 1
                 continue
