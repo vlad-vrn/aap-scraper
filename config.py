@@ -21,6 +21,7 @@ OUTPUT_DIR = "data/output"   # CSV files
 PDF_DIR = "data/pdfs"        # downloaded PDFs + their extracted text (.txt)
 LOG_DIR = "logs"             # one log file per run
 DB_PATH = os.environ.get("AAP_DB_PATH", "data/calls.db")   # SQLite database (calls + run statistics)
+AAP_DB_PATH = os.environ.get("AAP_TEAM_DB_PATH", "data/aap.db")  # team database (utils/aap_db.py): appels + stats_scraping
 
 # PDFs: how many PDFs to download per call (the main call text is put first, annexes after)
 MAX_PDFS_PER_CALL = 3

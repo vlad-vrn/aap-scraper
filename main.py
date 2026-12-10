@@ -1,13 +1,14 @@
 """
 Entry point of the prototype: runs the scrapers, saves everything in one CSV
-and in the SQLite database (calls + run statistics).
+in the SQLite database (calls + run statistics) and in the team database
+(utils/aap_db.py: tables appels and stats_scraping).
 
 Examples:
     python main.py                               # all sources, everything
     python main.py --max-items 5                 # quick demo: 5 calls per source
     python main.py --sources anr horizon         # only some sources
     python main.py --no-pdf                      # skip PDF download (much faster)
-    python main.py --no-db                       # CSV only, do not touch the database
+    python main.py --no-db                       # CSV only, do not touch the databases
 """
 import os
 import sys
@@ -19,6 +20,7 @@ from datetime import datetime
 import config
 from scrapers import SCRAPERS
 from utils import http_client
+from utils import aap_db
 from utils.database import Database
 from utils.storage import save_to_csv
 from utils.report import print_fill_report
@@ -50,7 +52,7 @@ def parse_arguments():
     parser.add_argument("--no-pdf", action="store_true",
                         help="do not download nor read the PDFs")
     parser.add_argument("--no-db", action="store_true",
-                        help="do not save into the SQLite database (CSV only)")
+                        help="do not save into the SQLite databases (CSV only)")
     return parser.parse_args()
 
 
@@ -111,9 +113,12 @@ def main():
 
     database = None
     db_run = None
+    team_db = None
+    run_time = datetime.now().isoformat(timespec="seconds")
     if not args.no_db:
         database = Database(config.DB_PATH)
         db_run = database.start_run()
+        team_db = aap_db.init_db(config.AAP_DB_PATH)
 
     all_records = []
     rows = []
@@ -126,6 +131,9 @@ def main():
         if database is not None:
             stats.update(database.upsert_calls(records, db_run))
             database.save_stats(db_run, name, stats)
+        if team_db is not None:
+            aap_db.sauver_appels(team_db, records)
+            aap_db.sauver_stats(team_db, name, stats, run_time)
         rows.append((name, stats))
         all_records.extend(records)
 
@@ -142,6 +150,9 @@ def main():
     if database is not None:
         database.close()
         print("Database:", config.DB_PATH)
+    if team_db is not None:
+        team_db.close()
+        print("Team database:", config.AAP_DB_PATH)
     print("CSV file:", csv_path)
     return 1 if status == "failed" else 0
 
